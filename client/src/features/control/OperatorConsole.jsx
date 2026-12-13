@@ -66,7 +66,7 @@ export default function OperatorConsole() {
         </div>
       </section>
       <section className="mx-auto mt-4 max-w-5xl rounded-xl border border-white/10 p-5">
-        <h2 className="font-bold">Latest validated events</h2>
+        <h2 className="font-bold">Latest validated inputs</h2>
         <div className="mt-3 flex flex-wrap gap-2">
           {state.recentEvents.length ? state.recentEvents.map((event) => <span key={event.id} className="rounded-full bg-white/10 px-4 py-2">{event.corner} · {event.label} · {event.votes}/{event.judgeCount}</span>) : <p className="text-white/50">No validated events</p>}
         </div>

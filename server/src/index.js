@@ -137,6 +137,8 @@ app.get("/api/matches", auth, requireRole("ADMIN", "OPERATOR"), (req, res) => re
   ...match,
   redAthlete: athlete(match.redAthleteId),
   blueAthlete: athlete(match.blueAthleteId),
+  redScore: ledgerTotal(match.id, "RED"),
+  blueScore: ledgerTotal(match.id, "BLUE"),
   judges: judges(match.id).map((item) => {
     const judge = store.users.find((user) => user.id === item.judgeId);
     return { ...item, judge: judge ? { id: judge.id, username: judge.username, fullName: judge.fullName, role: judge.role, active: judge.active } : null };
@@ -148,7 +150,7 @@ app.post("/api/matches", auth, requireRole("ADMIN"), (req, res) => {
     redAthleteId: Number(req.body.redAthleteId), blueAthleteId: Number(req.body.blueAthleteId),
     rules: req.body.rules ? structuredClone(req.body.rules) : structuredClone(store.matches[0].rules),
     status: "READY", currentRound: 1, remainingMs: req.body.rules?.roundSeconds ? req.body.rules.roundSeconds * 1000 : 120000,
-    runningSince: null, winnerCorner: null, winMethod: null,
+    runningSince: null, winnerCorner: null, winMethod: null, finishedAt: null,
   };
   if (match.redAthleteId === match.blueAthleteId) return res.status(400).json({ message: "Athletes must be different" });
   store.matches.push(match);
@@ -282,6 +284,7 @@ io.on("connection", (socket) => {
       match.status = "FINISHED"; match.runningSince = null;
       if (payload.winnerCorner) match.winnerCorner = payload.winnerCorner;
       if (payload.winMethod) match.winMethod = payload.winMethod;
+      match.finishedAt = new Date(now).toISOString();
     }
     audit(socket.data.user.userId, `MATCH_${action.toUpperCase()}`, { matchId: match.id });
     emitState(match.id);

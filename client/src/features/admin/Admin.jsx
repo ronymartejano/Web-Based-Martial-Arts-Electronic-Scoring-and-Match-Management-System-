@@ -39,7 +39,7 @@ function Table({ columns, rows }) {
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
       <table className="w-full text-left">
-        <thead className="bg-slate-100 text-sm text-slate-500"><tr>{columns.map((column) => <th key={column} className="px-4 py-3">{column}</th>)}</tr></thead>
+        <thead className="bg-slate-100 text-sm text-slate-500"><tr>{columns.map((column, index) => <th key={`${column}-${index}`} className="px-4 py-3">{column}</th>)}</tr></thead>
         <tbody>{rows.map((row, index) => <tr key={index} className="border-t border-slate-100">{row.map((cell, cellIndex) => <td key={cellIndex} className="px-4 py-3">{cell}</td>)}</tr>)}</tbody>
       </table>
     </div>
@@ -49,8 +49,79 @@ function Table({ columns, rows }) {
 function Dashboard() {
   const { auth } = useAuth();
   const [matches, setMatches] = useState([]);
-  useEffect(() => api("/matches", auth.token).then(setMatches).catch(() => {}), [auth.token]);
-  return <PageTitle title="Dashboard" action={<Link to="/control/1" className="rounded-lg bg-corner-blue px-4 py-2 text-white">Operator console</Link>} />;
+  useEffect(() => {
+    api("/matches", auth.token).then(setMatches).catch(() => {});
+  }, [auth.token]);
+  const previousMatches = matches
+    .filter((match) => match.status === "FINISHED")
+    .sort((a, b) => new Date(b.finishedAt || 0) - new Date(a.finishedAt || 0));
+  const rankings = Array.from(matches
+    .filter((match) => match.status === "FINISHED")
+    .reduce((athletes, match) => {
+      const red = match.redAthlete;
+      const blue = match.blueAthlete;
+      if (red) {
+        const current = athletes.get(red.id) || { athlete: red, wins: 0, matches: 0, totalScore: 0 };
+        current.matches += 1;
+        current.totalScore += match.redScore || 0;
+        if (match.winnerCorner === "RED") current.wins += 1;
+        athletes.set(red.id, current);
+      }
+      if (blue) {
+        const current = athletes.get(blue.id) || { athlete: blue, wins: 0, matches: 0, totalScore: 0 };
+        current.matches += 1;
+        current.totalScore += match.blueScore || 0;
+        if (match.winnerCorner === "BLUE") current.wins += 1;
+        athletes.set(blue.id, current);
+      }
+      return athletes;
+    }, new Map())
+    .values())
+    .map((ranking) => ({
+      ...ranking,
+      averageScore: ranking.matches ? ranking.totalScore / ranking.matches : 0,
+    }))
+    .sort((a, b) => b.wins - a.wins || b.averageScore - a.averageScore);
+  return <>
+    <PageTitle title="Dashboard" action={<Link to="/control/1" className="rounded-lg bg-corner-blue px-4 py-2 text-white">Operator console</Link>} />
+    <h3 className="mb-3 text-lg font-black">Previous match results</h3>
+    <Table
+      columns={["Match", "Red athlete", "Score", "Blue athlete", "Score", "Winner", "Method", "Finished"]}
+      rows={previousMatches.map((match) => {
+        const winner = match.winnerCorner
+          ? match.winnerCorner === "RED"
+            ? match.redAthlete?.fullName
+            : match.blueAthlete?.fullName
+          : "—";
+        const finished = match.finishedAt ? new Date(match.finishedAt).toLocaleString() : "—";
+        return [
+          match.matchNumber,
+          match.redAthlete?.fullName || "—",
+          match.redScore,
+          match.blueAthlete?.fullName || "—",
+          match.blueScore,
+          winner,
+          match.winMethod || "—",
+          finished,
+        ];
+      })}
+    />
+    {!previousMatches.length && <p className="mt-4 text-sm text-slate-500">No previous match results.</p>}
+    <h3 className="mb-3 mt-8 text-lg font-black">Athlete rankings</h3>
+    <Table
+      columns={["Rank", "Athlete", "Team", "Wins","Losses", "Matches", "Average score"]}
+      rows={rankings.map((ranking, index) => [
+        index + 1,
+        ranking.athlete.fullName,
+        ranking.athlete.team || "—",
+        ranking.wins,
+        ranking.matches - ranking.wins,
+        ranking.matches,
+        ranking.averageScore.toFixed(2),
+      ])}
+    />
+    {!rankings.length && <p className="mt-4 text-sm text-slate-500">No rankings available.</p>}
+  </>;
 }
 
 function Tournaments() {
@@ -59,7 +130,9 @@ function Tournaments() {
   const [name, setName] = useState("");
   const [venue, setVenue] = useState("");
   const load = () => api("/tournaments", auth.token).then(setRows);
-  useEffect(load, [auth.token]);
+  useEffect(() => {
+    load();
+  }, [auth.token]);
   async function add(event) {
     event.preventDefault();
     await api("/tournaments", auth.token, { method: "POST", body: JSON.stringify({ name, venue, startDate: new Date().toISOString().slice(0, 10) }) });
@@ -82,7 +155,9 @@ function Athletes() {
   const [name, setName] = useState("");
   const [team, setTeam] = useState("");
   const load = () => api("/athletes", auth.token).then(setRows);
-  useEffect(load, [auth.token]);
+  useEffect(() => {
+    load();
+  }, [auth.token]);
   async function add(event) {
     event.preventDefault();
     await api("/athletes", auth.token, { method: "POST", body: JSON.stringify({ fullName: name, team }) });
@@ -102,7 +177,9 @@ function Athletes() {
 function Judges() {
   const { auth } = useAuth();
   const [rows, setRows] = useState([]);
-  useEffect(() => api("/users", auth.token).then(setRows), [auth.token]);
+  useEffect(() => {
+    api("/users", auth.token).then(setRows);
+  }, [auth.token]);
   return <>
     <PageTitle title="Judges and users" />
     <Table columns={["Name", "Username", "Role", "Status"]} rows={rows.map((row) => [row.fullName, row.username, row.role, row.active ? "Active" : "Inactive"])} />
@@ -113,7 +190,9 @@ function Matches() {
   const { auth } = useAuth();
   const [rows, setRows] = useState([]);
   const load = () => api("/matches", auth.token).then(setRows);
-  useEffect(load, [auth.token]);
+  useEffect(() => {
+    load();
+  }, [auth.token]);
   async function assign(matchId) {
     await api(`/matches/${matchId}/judges`, auth.token, { method: "PUT", body: JSON.stringify({ judgeIds: [3, 4, 5] }) });
     load();
@@ -131,7 +210,9 @@ function Matches() {
 function Rules() {
   const { auth } = useAuth();
   const [rules, setRules] = useState(null);
-  useEffect(() => api("/rules", auth.token).then((rows) => setRules(rows[0])).catch(() => {}), [auth.token]);
+  useEffect(() => {
+    api("/rules", auth.token).then((rows) => setRules(rows[0])).catch(() => {});
+  }, [auth.token]);
   if (!rules) return null;
   return <>
     <PageTitle title="Scoring presets" />
@@ -145,7 +226,9 @@ function Rules() {
 function Reports() {
   const { auth } = useAuth();
   const [report, setReport] = useState(null);
-  useEffect(() => api("/matches/1/report", auth.token).then(setReport).catch(() => {}), [auth.token]);
+  useEffect(() => {
+    api("/matches/1/report", auth.token).then(setReport).catch(() => {});
+  }, [auth.token]);
   return <>
     <PageTitle title="History and reports" />
     {report ? <div className="rounded-xl bg-white p-5"><p>Match 001 · Red {report.match.red.score} · Blue {report.match.blue.score}</p><p className="mt-3">{report.events.length} scoring events · {report.votes.length} judge votes · {report.ledger.length} ledger rows</p></div> : <p>Loading report…</p>}

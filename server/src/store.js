@@ -14,6 +14,8 @@ export const rules = {
   penaltyActions: [
     { code: "WARNING_1", label: "Warning 1", points: -1 },
     { code: "WARNING_2", label: "Warning 2", points: -2 },
+    { code: "WARNING_5", label: "Warning 5", points: -5 },
+    { code: "WARNING_10", label: "Warning 10", points: -10 },
   ],
   penaltySource: "JUDGES",
 };
@@ -45,18 +47,41 @@ export function createStore() {
     runningSince: null,
     winnerCorner: null,
     winMethod: null,
+    finishedAt: null,
+  }, {
+    id: 2,
+    tournamentId: 1,
+    matchNumber: "000",
+    redAthleteId: 1,
+    blueAthleteId: 2,
+    rules: structuredClone(rules),
+    status: "FINISHED",
+    currentRound: 3,
+    remainingMs: 0,
+    runningSince: null,
+    winnerCorner: "RED",
+    winMethod: "Points",
+    finishedAt: "2026-12-12T14:30:00.000Z",
   }];
+  const scoreLedger = [
+    { id: 1, matchId: 2, eventId: null, corner: "RED", points: 3, reason: "AWARD", createdBy: 2, createdAt: "2026-12-12T14:20:00.000Z" },
+    { id: 2, matchId: 2, eventId: null, corner: "RED", points: 2, reason: "AWARD", createdBy: 2, createdAt: "2026-12-12T14:22:00.000Z" },
+    { id: 3, matchId: 2, eventId: null, corner: "BLUE", points: 1, reason: "AWARD", createdBy: 2, createdAt: "2026-12-12T14:25:00.000Z" },
+  ];
   const matchJudges = [
     { matchId: 1, judgeId: 3, seat: 1 },
     { matchId: 1, judgeId: 4, seat: 2 },
     { matchId: 1, judgeId: 5, seat: 3 },
+    { matchId: 2, judgeId: 3, seat: 1 },
+    { matchId: 2, judgeId: 4, seat: 2 },
+    { matchId: 2, judgeId: 5, seat: 3 },
   ];
   return {
     users, athletes, tournaments, matches, matchJudges,
     scoringEvents: [],
     judgeVotes: [],
-    scoreLedger: [],
+    scoreLedger,
     auditLogs: [],
-    nextId: { users: 6, athletes: 3, tournaments: 2, matches: 2, events: 1, votes: 1, ledger: 1, audit: 1 },
+    nextId: { users: 6, athletes: 3, tournaments: 2, matches: 3, events: 1, votes: 1, ledger: 4, audit: 1 },
   };
 }
