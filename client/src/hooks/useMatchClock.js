@@ -7,7 +7,7 @@ export function useMatchClock(state) {
     return () => clearInterval(id);
   }, []);
   if (!state) return "--:--";
-  const elapsed = state.status === "RUNNING" ? Math.max(0, now - state.receivedAt) : 0;
+  const elapsed = ["RUNNING", "BREAK"].includes(state.status) ? Math.max(0, now - state.receivedAt) : 0;
   const total = Math.ceil(Math.max(0, state.remainingMs - elapsed) / 1000);
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 }

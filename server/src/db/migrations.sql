@@ -7,6 +7,18 @@ CREATE TABLE IF NOT EXISTS users (
   active BOOLEAN NOT NULL DEFAULT true
 );
 
+CREATE TABLE IF NOT EXISTS scoring_presets (
+  id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  rules JSONB NOT NULL,
+  updated_by INT REFERENCES users,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO scoring_presets (name, rules)
+VALUES ('Default', '{"rounds":3,"roundSeconds":120,"breakSeconds":60}')
+ON CONFLICT (name) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS tournaments (
   id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   name TEXT NOT NULL,
@@ -34,6 +46,7 @@ CREATE TABLE IF NOT EXISTS matches (
   current_round INT NOT NULL DEFAULT 1,
   remaining_ms INT NOT NULL,
   running_since TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
   winner_corner TEXT CHECK (winner_corner IN ('RED','BLUE')),
   win_method TEXT,
   UNIQUE (tournament_id, match_number),
@@ -63,6 +76,9 @@ CREATE TABLE IF NOT EXISTS scoring_events (
 
 CREATE INDEX IF NOT EXISTS scoring_events_lookup
   ON scoring_events (match_id, round_no, corner, category, closes_at);
+
+CREATE INDEX IF NOT EXISTS scoring_events_action_lookup
+  ON scoring_events (match_id, round_no, corner, category, decision, closes_at);
 
 CREATE TABLE IF NOT EXISTS judge_votes (
   id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

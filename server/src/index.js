@@ -8,6 +8,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { createStore } from "./store.js";
 import { evaluateVotes } from "./domain/validate.js";
+import { activeRemainingMs, advanceTimedMatch, resetRoundClock, startBreak } from "./domain/matchTimer.js";
 
 const app = express();
 const server = http.createServer(app);
@@ -44,8 +45,7 @@ function judges(matchId) {
   return store.matchJudges.filter((item) => item.matchId === Number(matchId)).sort((a, b) => a.seat - b.seat);
 }
 function remainingMs(match) {
-  if (match.status !== "RUNNING" || !match.runningSince) return match.remainingMs;
-  return Math.max(0, match.remainingMs - (Date.now() - new Date(match.runningSince).getTime()));
+  return activeRemainingMs(match);
 }
 function ledgerTotal(matchId, corner) {
   return store.scoreLedger
@@ -82,6 +82,9 @@ function snapshot(matchId) {
     totalRounds: match.rules.rounds,
     status: match.status,
     remainingMs: remainingMs(match),
+    finishedAt: match.finishedAt,
+    winnerCorner: match.winnerCorner,
+    winMethod: match.winMethod,
     rules: match.rules,
     red: { athlete: red?.fullName || "", team: red?.team || "", score: ledgerTotal(match.id, "RED"), penalties: penaltyTotal(match.id, "RED") },
     blue: { athlete: blue?.fullName || "", team: blue?.team || "", score: ledgerTotal(match.id, "BLUE"), penalties: penaltyTotal(match.id, "BLUE") },
@@ -108,6 +111,45 @@ app.post("/api/auth/login", (req, res) => {
 app.get("/api/me", auth, (req, res) => {
   const user = store.users.find((item) => item.id === req.user.userId);
   res.json(user ? { id: user.id, username: user.username, fullName: user.fullName, role: user.role } : null);
+});
+
+function validTiming(body) {
+  const { rounds, roundSeconds, breakSeconds } = body || {};
+  return Number.isInteger(rounds) && rounds >= 1 && rounds <= 10
+    && Number.isInteger(roundSeconds) && roundSeconds >= 10 && roundSeconds <= 600
+    && Number.isInteger(breakSeconds) && breakSeconds >= 0 && breakSeconds <= 600;
+}
+
+app.get("/api/presets", auth, requireRole("ADMIN", "OPERATOR"), (req, res) => {
+  res.json(store.scoringPresets.map((preset) => structuredClone(preset)).sort((a, b) => a.name.localeCompare(b.name)));
+});
+
+app.patch("/api/presets/:id", auth, requireRole("ADMIN", "OPERATOR"), (req, res) => {
+  if (!validTiming(req.body)) return res.status(400).json({ message: "Check the values" });
+  const preset = store.scoringPresets.find((item) => item.id === Number(req.params.id));
+  if (!preset) return res.status(404).json({ message: "Preset not found" });
+  preset.rules = { rounds: req.body.rounds, roundSeconds: req.body.roundSeconds, breakSeconds: req.body.breakSeconds };
+  preset.updatedBy = req.user.userId;
+  preset.updatedAt = new Date().toISOString();
+  audit(req.user.userId, "PRESET_CHANGED", { presetId: preset.id, ...preset.rules });
+  res.json({ ok: true });
+});
+
+app.patch("/api/matches/:id/rules", auth, requireRole("ADMIN", "OPERATOR"), (req, res) => {
+  if (!validTiming(req.body)) return res.status(400).json({ message: "Check the values" });
+  const match = activeMatch(req.params.id);
+  if (!match) return res.status(404).json({ message: "Match not found" });
+  if (match.status !== "READY") return res.status(409).json({ message: "Settings are locked once a match starts" });
+  match.rules = {
+    ...structuredClone(match.rules),
+    rounds: req.body.rounds,
+    roundSeconds: req.body.roundSeconds,
+    breakSeconds: req.body.breakSeconds,
+  };
+  match.remainingMs = req.body.roundSeconds * 1000;
+  audit(req.user.userId, "RULES_CHANGED", { matchId: match.id, rounds: req.body.rounds, roundSeconds: req.body.roundSeconds, breakSeconds: req.body.breakSeconds });
+  emitState(match.id);
+  res.json({ ok: true });
 });
 
 app.get("/api/users", auth, requireRole("ADMIN"), (req, res) => res.json(store.users.map(({ passwordHash, ...user }) => user)));
@@ -181,6 +223,25 @@ app.post("/api/events/:id/void", auth, requireRole("ADMIN", "OPERATOR"), (req, r
   emitState(event.matchId);
   res.json({ ok: true });
 });
+app.get("/api/matches/latest-finished", auth, requireRole("ADMIN", "OPERATOR"), (req, res) => {
+  const matches = store.matches
+    .filter((match) => match.status === "FINISHED")
+    .sort((a, b) => new Date(b.finishedAt || 0) - new Date(a.finishedAt || 0));
+  const match = matches[0];
+  if (!match) return res.json(null);
+  const red = athlete(match.redAthleteId);
+  const blue = athlete(match.blueAthleteId);
+  res.json({
+    matchNumber: match.matchNumber,
+    winnerCorner: match.winnerCorner,
+    winMethod: match.winMethod,
+    finishedAt: match.finishedAt,
+    redName: red?.fullName || "",
+    blueName: blue?.fullName || "",
+    redScore: ledgerTotal(match.id, "RED"),
+    blueScore: ledgerTotal(match.id, "BLUE"),
+  });
+});
 app.get("/api/matches/:id/report", auth, requireRole("ADMIN", "OPERATOR"), (req, res) => {
   const match = activeMatch(req.params.id);
   if (!match) return res.status(404).json({ message: "Match not found" });
@@ -229,17 +290,18 @@ io.on("connection", (socket) => {
     const existingMessage = store.judgeVotes.find((vote) => vote.judgeId === socket.data.user.userId && vote.clientMsgId === payload.clientMsgId);
     if (existingMessage) return respond({ ok: true, duplicate: true });
     const actions = payload.category === "PENALTY" ? match.rules.penaltyActions : match.rules.scoreActions;
-    if (payload.decision !== "NO_SCORE" && !actions.some((action) => action.code === payload.decision)) return respond({ ok: false, message: "Unknown action" });
+    if (!actions.some((action) => action.code === payload.decision)) return respond({ ok: false, message: "Unknown action" });
     if (!["RED", "BLUE"].includes(payload.corner)) return respond({ ok: false, message: "Invalid corner" });
 
     let event = store.scoringEvents.find((item) =>
       item.matchId === match.id && item.roundNo === match.currentRound &&
       item.corner === payload.corner && item.category === payload.category &&
+      item.decision === payload.decision &&
       item.status !== "VOIDED" && item.closesAt > Date.now() &&
       !store.judgeVotes.some((vote) => vote.eventId === item.id && vote.judgeId === socket.data.user.userId)
     );
     if (!event) {
-      event = { id: nextId("events"), matchId: match.id, roundNo: match.currentRound, corner: payload.corner, category: payload.category, status: "OPEN", decision: null, openedAt: Date.now(), closesAt: Date.now() + match.rules.votingWindowMs, count: 0 };
+      event = { id: nextId("events"), matchId: match.id, roundNo: match.currentRound, corner: payload.corner, category: payload.category, status: "OPEN", decision: payload.decision, openedAt: Date.now(), closesAt: Date.now() + match.rules.votingWindowMs, count: 0 };
       store.scoringEvents.push(event);
     }
     store.judgeVotes.push({ id: nextId("votes"), eventId: event.id, judgeId: socket.data.user.userId, decision: payload.decision, clientMsgId: payload.clientMsgId, receivedAt: new Date().toISOString() });
@@ -259,10 +321,11 @@ io.on("connection", (socket) => {
     if (event.status !== "OPEN") emitState(match.id);
   });
 
-  const control = (action) => (payload = {}) => {
-    if (!["ADMIN", "OPERATOR"].includes(socket.data.user.role)) return;
+  const control = (action) => (payload = {}, ack) => {
+    const respond = typeof ack === "function" ? ack : () => {};
+    if (!["ADMIN", "OPERATOR"].includes(socket.data.user.role)) return respond({ ok: false, message: "Not allowed" });
     const match = activeMatch(payload.matchId);
-    if (!match) return;
+    if (!match) return respond({ ok: false, message: "Match not found" });
     const now = Date.now();
     if (action === "start") {
       if (match.status === "READY" || match.status === "PAUSED") {
@@ -276,23 +339,53 @@ io.on("connection", (socket) => {
       match.status = "RUNNING"; match.runningSince = new Date(now).toISOString();
     }
     if (action === "next-round") {
-      if (match.currentRound < match.rules.rounds) {
-        match.currentRound += 1; match.status = "BREAK"; match.remainingMs = match.rules.breakSeconds * 1000; match.runningSince = null;
+      if (match.status === "RUNNING") {
+        startBreak(match, now);
+      } else if (match.status === "BREAK" && match.currentRound < match.rules.rounds) {
+        match.currentRound += 1;
+        match.status = "RUNNING";
+        match.remainingMs = match.rules.roundSeconds * 1000;
+        match.runningSince = new Date(now).toISOString();
       }
     }
-    if (action === "finish") {
-      match.status = "FINISHED"; match.runningSince = null;
-      if (payload.winnerCorner) match.winnerCorner = payload.winnerCorner;
-      if (payload.winMethod) match.winMethod = payload.winMethod;
-      match.finishedAt = new Date(now).toISOString();
+    if (action === "reset-clock") {
+      const reset = resetRoundClock(match, now);
+      if (!reset.ok) return respond(reset);
+      audit(socket.data.user.userId, "ROUND_CLOCK_RESET", { matchId: match.id, currentRound: match.currentRound });
     }
-    audit(socket.data.user.userId, `MATCH_${action.toUpperCase()}`, { matchId: match.id });
+    if (action === "finish") {
+      if (match.status !== "FINISHED") {
+        for (const event of store.scoringEvents) {
+          if (event.matchId === match.id && event.status === "OPEN") {
+            event.closesAt = now;
+            event.status = "UNRESOLVED";
+            event.resolvedAt = new Date(now).toISOString();
+          }
+        }
+        if (match.status === "RUNNING" && match.runningSince) {
+          match.remainingMs = Math.max(0, remainingMs(match));
+        }
+        const red = ledgerTotal(match.id, "RED");
+        const blue = ledgerTotal(match.id, "BLUE");
+        match.status = "FINISHED";
+        match.runningSince = null;
+        match.winnerCorner = red === blue ? null : red > blue ? "RED" : "BLUE";
+        match.winMethod = match.winnerCorner ? "POINTS" : null;
+        match.finishedAt = new Date(now).toISOString();
+        audit(socket.data.user.userId, "MATCH_FINISHED", { matchId: match.id, red, blue });
+      }
+    }
+    if (action !== "finish" && action !== "reset-clock") {
+      audit(socket.data.user.userId, `MATCH_${action.toUpperCase()}`, { matchId: match.id });
+    }
     emitState(match.id);
+    respond({ ok: true });
   };
   socket.on("control:start", control("start"));
   socket.on("control:pause", control("pause"));
   socket.on("control:resume", control("resume"));
   socket.on("control:next-round", control("next-round"));
+  socket.on("control:reset-clock", control("reset-clock"));
   socket.on("control:finish", control("finish"));
 
   socket.on("presence:update", () => {
@@ -309,10 +402,15 @@ setInterval(() => {
     }
   }
   for (const match of store.matches) {
-    if (match.status === "RUNNING" && remainingMs(match) <= 0) {
-      match.remainingMs = 0;
-      match.status = "BREAK";
-      match.runningSince = null;
+    const previousStatus = match.status;
+    const transition = advanceTimedMatch(match);
+    if (transition !== previousStatus) {
+      if (match.status === "FINISHED") {
+        const red = ledgerTotal(match.id, "RED");
+        const blue = ledgerTotal(match.id, "BLUE");
+        match.winnerCorner = red === blue ? null : red > blue ? "RED" : "BLUE";
+        match.winMethod = match.winnerCorner ? "POINTS" : null;
+      }
       emitState(match.id);
     }
   }

@@ -1,19 +1,31 @@
-import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
+import { useState } from "react";
 import { useAuth } from "../../app/AuthContext";
 import { useMatchSocket } from "../../hooks/useMatchSocket";
 import { useMatchClock } from "../../hooks/useMatchClock";
+import RoundSettings from "./RoundSettings";
+import FinishButton from "./FinishButton";
 
 export default function OperatorConsole() {
   const { matchId } = useParams();
   const { auth } = useAuth();
   const { socket, state, connected } = useMatchSocket(matchId, auth?.token);
   const clock = useMatchClock(state);
-  const [winner, setWinner] = useState("RED");
-  const [method, setMethod] = useState("Points");
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetError, setResetError] = useState("");
 
   function control(event, extra = {}) {
     socket?.emit(event, { matchId: Number(matchId), ...extra });
+  }
+
+  function resetClock() {
+    if (!socket?.connected) return setResetError("Offline. The clock was not reset.");
+    socket.timeout(3000).emit("control:reset-clock", { matchId: Number(matchId) }, (err, res) => {
+      if (err) return setResetError("No reply from the server. Try again.");
+      if (!res?.ok) return setResetError(res?.message || "Could not reset the clock.");
+      setResetError("");
+      setConfirmReset(false);
+    });
   }
 
   if (!state) return <main className="grid h-dvh place-items-center bg-arena text-chalk">Loading match…</main>;
@@ -54,16 +66,26 @@ export default function OperatorConsole() {
             <button onClick={() => control("control:pause")} className="rounded-lg bg-signal px-5 py-3 font-bold text-black">Pause</button>
             <button onClick={() => control("control:resume")} className="rounded-lg bg-corner-blue px-5 py-3 font-bold">Resume</button>
             <button onClick={() => control("control:next-round")} className="rounded-lg bg-white/15 px-5 py-3 font-bold">Next round</button>
+            <button
+              disabled={["BREAK", "FINISHED"].includes(state.status)}
+              onClick={confirmReset ? resetClock : () => setConfirmReset(true)}
+              className="rounded-lg border border-white/30 px-5 py-3 font-bold disabled:opacity-40"
+            >
+              {confirmReset ? "Confirm reset" : "Reset clock"}
+            </button>
+            {confirmReset && (
+              <button onClick={() => setConfirmReset(false)} className="rounded-lg px-3 py-3 text-white/70">Cancel</button>
+            )}
           </div>
+          {resetError && <p role="alert" className="mt-3 text-sm text-signal">{resetError}</p>}
         </div>
         <div className="rounded-xl border border-white/10 p-5">
           <h2 className="font-bold">Finish match</h2>
-          <div className="mt-3 flex gap-3">
-            <select value={winner} onChange={(e) => setWinner(e.target.value)} className="rounded-lg bg-black/30 px-3"><option>RED</option><option>BLUE</option></select>
-            <input value={method} onChange={(e) => setMethod(e.target.value)} className="min-w-0 flex-1 rounded-lg bg-black/30 px-3" />
-            <button onClick={() => control("control:finish", { winnerCorner: winner, winMethod: method })} className="rounded-lg bg-corner-red px-5 font-bold">Finish</button>
-          </div>
+          <FinishButton socket={socket} matchId={matchId} status={state.status} />
         </div>
+      </section>
+      <section className="mx-auto mt-4 max-w-5xl">
+        <RoundSettings matchId={matchId} rules={state.rules} status={state.status} token={auth?.token} />
       </section>
       <section className="mx-auto mt-4 max-w-5xl rounded-xl border border-white/10 p-5">
         <h2 className="font-bold">Latest validated inputs</h2>

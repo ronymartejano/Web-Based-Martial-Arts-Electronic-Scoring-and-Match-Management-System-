@@ -76,8 +76,12 @@ export function createStore() {
     { matchId: 2, judgeId: 4, seat: 2 },
     { matchId: 2, judgeId: 5, seat: 3 },
   ];
+  const scoringPresets = [
+    { id: 1, name: "Default", rules: { rounds: 3, roundSeconds: 120, breakSeconds: 60 }, updatedBy: null, updatedAt: new Date().toISOString() },
+  ];
   return {
     users, athletes, tournaments, matches, matchJudges,
+    scoringPresets,
     scoringEvents: [],
     judgeVotes: [],
     scoreLedger,
